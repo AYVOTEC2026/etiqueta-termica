@@ -6,6 +6,8 @@
 <title>Etiqueta Térmica</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Great+Vibes&family=Lobster&family=Montserrat:wght@400;800&family=Oswald:wght@400;700&family=Pacifico&family=Roboto+Slab:wght@400;800&family=Dancing+Script:wght@400;700&family=Anton&display=swap" rel="stylesheet">
+<!-- niimbluelib (MIT, MultiMote): protocolo das impressoras Niimbot. Versão e hash fixos. -->
+<script defer src="https://cdn.jsdelivr.net/npm/@mmote/niimbluelib@0.49.1/dist/umd/niimbluelib.min.js" integrity="sha384-jteUcBuQQiE1fAUVC8Y1Cnr+rTfWyBWjODU79XA8AYzmuBB9InRPjK6KdMKkbGY5" crossorigin="anonymous"></script>
 <style>
   :root { --bg:#f4f4f5; --card:#fff; --tx:#18181b; --mut:#71717a; --bd:#e4e4e7; --ac:#111; }
   * { box-sizing: border-box; }
@@ -48,7 +50,8 @@
 <header>
   <h1>🏷️ Etiqueta Térmica</h1>
   <span id="status">Desconectado</span>
-  <button id="btnBle">Conectar Bluetooth</button>
+  <button id="btnNiim">Conectar Niimbot B1</button>
+  <button id="btnBle">Outra impressora Bluetooth</button>
   <button id="btnSerial" title="Para impressoras Bluetooth clássicas (já pareadas no Mac)">Conectar Serial</button>
 </header>
 
@@ -132,6 +135,8 @@
       </div>
       <div class="hint">Saiu muito em cima? Aumente <b>Descer</b>. Saiu muito embaixo? Use número negativo. Cortando um lado? Ajuste <b>Direita</b> (negativo vai para a esquerda).</div>
       <button id="btnCal" type="button" style="width:100%;margin-top:10px">Alinhar (ir para o início da próxima etiqueta)</button>
+      <label>Força da impressão (só Niimbot)</label>
+      <select id="densidade"><option value="1">1 — mais clara</option><option value="2">2</option><option value="3" selected>3 — normal</option><option value="4">4</option><option value="5">5 — mais escura</option></select>
       <label>Contraste da logo: <b id="vLim">160</b></label>
       <input type="range" id="limiar" min="40" max="240" value="160">
       <div class="chk"><input type="checkbox" id="dither"> <span>Pontilhado (bom para foto/degradê)</span></div>
@@ -158,7 +163,8 @@
     </div>
     <div id="log"></div>
     <div class="hint">
-      <b>Como usar:</b> ligue a impressora → clique <b>Conectar Bluetooth</b> → escolha ela na lista → <b>Imprimir</b>.<br>
+      <b>Niimbot B1:</b> ligue a impressora, feche o app da Niimbot → <b>Conectar Niimbot B1</b> → escolha a B1 na lista → <b>Imprimir</b>. Ela alinha a etiqueta sozinha: o modo de impressão, o espaço e o avanço não são usados.<br>
+      <b>Outras:</b> clique <b>Outra impressora Bluetooth</b> → escolha ela na lista → <b>Imprimir</b>.<br>
       Se ela não aparecer na lista, pareie a impressora no Mac (Ajustes → Bluetooth) e use <b>Conectar Serial</b>, escolhendo a porta com o nome dela.<br>
       Use o Google Chrome ou Edge.
     </div>
@@ -174,7 +180,7 @@ let conn = null; // { write: async (Uint8Array) => {}, name }
 function log(m) { $('log').textContent = m + '\n' + $('log').textContent; }
 
 /* ---------- persistência ---------- */
-const FIELDS = ['modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
+const FIELDS = ['densidade','modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
 function save() {
   try {
     const o = {};
@@ -573,6 +579,7 @@ function buildTSPL(copies) {
 
 $('btnCal').onclick = async () => {
   if (!conn) { alert('Conecte a impressora primeiro.'); return; }
+  if (conn.print) { alert('A Niimbot alinha a etiqueta sozinha, não precisa deste botão.'); return; }
   try {
     if ($('modoImp').value === 'tspl') {
       await conn.write(enc(`SIZE ${$('larg').value} mm,${$('alt').value} mm\r\nGAP ${$('gap').value} mm,0 mm\r\nGAPDETECT\r\n`));
@@ -603,6 +610,7 @@ $('btnBle').onclick = async () => {
   if (!navigator.bluetooth) { alert('Seu navegador não suporta Web Bluetooth. Use o Google Chrome.'); return; }
   try {
     const dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICES });
+    if (/^B1[-_ ]/i.test(dev.name || '')) { await connectNiimbot(dev); return; }
     setStatus('Conectando em ' + (dev.name || 'impressora') + '...');
     const gatt = await dev.gatt.connect();
     const svcs = await gatt.getPrimaryServices();
@@ -632,6 +640,54 @@ $('btnBle').onclick = async () => {
   } catch (e) { setStatus('Desconectado'); if (e.name !== 'NotFoundError') { log('Erro: ' + e.message); alert(e.message); } }
 };
 
+/* ---------- Niimbot B1 (protocolo próprio, via niimbluelib) ---------- */
+const NIIM_ERR = { 1: 'A tampa está aberta.', 2: 'Sem etiqueta na impressora.', 3: 'Bateria fraca.', 7: 'A impressora esquentou demais. Espere esfriar.', 8: 'A etiqueta acabou ou não foi detectada.', 9: 'A impressora está ocupada.', 16: 'A impressora recusou este rolo de etiquetas.' };
+const niimMsg = e => NIIM_ERR[e && e.reasonId] || (e && e.message) || String(e);
+
+async function connectNiimbot(dev) {
+  if (!window.niimbluelib) throw new Error('O módulo da Niimbot não carregou. Verifique a internet e recarregue a página.');
+  setStatus('Conectando na Niimbot...');
+  const client = new niimbluelib.NiimbotBluetoothClient();
+  await client.connect(dev ? { authorizedDevice: dev } : undefined);
+  const mine = { name: 'Niimbot', print: n => printNiimbot(client, n) };
+  client.on('disconnect', () => { if (conn === mine) { conn = null; setStatus('Desconectado'); } });
+  conn = mine;
+  // a B1 tem cabeça de 48mm e 203dpi
+  $('cabeca').value = '48'; $('dpmm').value = '8';
+  await render();
+  setStatus('Conectado: Niimbot', true);
+  log('Conectado na Niimbot');
+}
+
+// aplica o ajuste "Descer" sem mudar a altura da etiqueta
+function niimCanvas() {
+  const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(cv, 0, Math.round(+$('offY').value * 8));
+  return c;
+}
+
+async function printNiimbot(client, n) {
+  const N = niimbluelib;
+  const image = N.ImageEncoder.encodeCanvas(niimCanvas(), N.PageColorType.SingleColor, 'top');
+  const task = client.protocol.newPrintTask('B1', { totalPages: n, density: +$('densidade').value, labelType: N.LabelType.WithGaps });
+  try {
+    await task.printInit();
+    await task.printPage(image, n);
+    await task.waitForFinished();
+  } finally {
+    // não deixa uma falha ao encerrar esconder o erro original
+    try { await client.protocol.printEnd(); } catch (e) { log('Aviso ao encerrar: ' + niimMsg(e)); }
+  }
+}
+
+$('btnNiim').onclick = async () => {
+  if (!navigator.bluetooth) { alert('Seu navegador não suporta Web Bluetooth. Use o Google Chrome (no iPhone, o app Bluefy).'); return; }
+  try { await connectNiimbot(); }
+  catch (e) { conn = null; setStatus('Desconectado'); if (e.name !== 'NotFoundError') { log('Erro: ' + niimMsg(e)); alert(niimMsg(e)); } }
+};
+
 /* ---------- conexão Serial (Bluetooth clássico pareado) ---------- */
 $('btnSerial').onclick = async () => {
   if (!navigator.serial) { alert('Seu navegador não suporta Web Serial. Use o Google Chrome.'); return; }
@@ -657,6 +713,14 @@ $('btnPrint').onclick = async () => {
   try {
     await render();
     const n = Math.max(1, +$('copias').value);
+    if (conn.print) {
+      $('cabeca').value = '48'; $('dpmm').value = '8'; await render();
+      btn.textContent = 'Imprimindo...';
+      await conn.print(n);
+      log(`Impresso (Niimbot): ${n} etiqueta(s)`);
+      btn.textContent = '🖨️ Imprimir'; btn.disabled = !conn;
+      return;
+    }
     if ($('modoImp').value === 'tspl') {
       btn.textContent = 'Imprimindo...';
       await conn.write(buildTSPL(n));
@@ -667,7 +731,7 @@ $('btnPrint').onclick = async () => {
     btn.textContent = 'Imprimindo...';
     await conn.write(buildEscPos(n));
     log(`Impresso: ${n} cópia(s)`);
-  } catch (e) { log('Erro ao imprimir: ' + e.message); alert('Erro ao imprimir: ' + e.message); }
+  } catch (e) { log('Erro ao imprimir: ' + niimMsg(e)); alert('Erro ao imprimir: ' + niimMsg(e)); }
   btn.textContent = '🖨️ Imprimir'; btn.disabled = !conn;
 };
 
