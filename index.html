@@ -394,28 +394,64 @@ const isFree = () => $('layout2').value === 'free' && !batchOn();
 // lista com layout livre: cada nome segue o molde montado na etiqueta única
 const isTemplate = () => $('layout2').value === 'free' && batchOn();
 
+// mede o desenho real das letras (cada fonte tem folgas diferentes em cima e embaixo)
+function inkBlock(text, font, weight, size, maxW) {
+  ctx.font = `${weight} ${size}px "${font}"`;
+  ctx.textBaseline = 'alphabetic';
+  const lines = wrapLines(text, maxW).map(t => {
+    const mm = ctx.measureText(t || ' ');
+    return { t, w: mm.actualBoundingBoxLeft + mm.actualBoundingBoxRight, asc: mm.actualBoundingBoxAscent, desc: mm.actualBoundingBoxDescent };
+  });
+  const gap = size * 0.12;
+  const h = lines.reduce((a, l) => a + l.asc + l.desc, 0) + gap * (lines.length - 1);
+  return { size, lines, gap, h, w: Math.max(0, ...lines.map(l => l.w)) };
+}
+// maior tamanho em que o bloco cabe inteiro na caixa
+function fitInk(text, font, weight, maxSize, maxW, maxH) {
+  let lo = 6, hi = Math.max(6, Math.floor(maxSize)), best = inkBlock(text, font, weight, 6, maxW);
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1, b = inkBlock(text, font, weight, mid, maxW);
+    if (b.w <= maxW && b.h <= maxH) { best = b; lo = mid + 1; } else hi = mid - 1;
+  }
+  return best;
+}
+function drawInk(b, font, weight, cx, y) {
+  ctx.font = `${weight} ${b.size}px "${font}"`;
+  ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  for (const l of b.lines) {
+    const mm = ctx.measureText(l.t);
+    ctx.fillText(l.t, cx - l.w / 2 + mm.actualBoundingBoxLeft, y + l.asc);
+    y += l.asc + l.desc + b.gap;
+  }
+}
+
 // logo no mesmo lugar e tamanho do molde; o nome ocupa o maior tamanho que couber no espaço que sobra
 function renderTemplate(g) {
   const { CX, CY, CW, CH, gapIn, font, weight, nome, sub, hasLogo } = g;
   if (!free) free = initFree({ ...g, nome: nome || 'X' });
+  const dpmm = +$('dpmm').value;
+  // folga mínima de 1,5 mm embaixo: a impressora pode variar um pouco e cortar o fim do nome
+  const bottom = CY + CH - Math.max(0, 1.5 * dpmm - CY);
   let top = CY;
   if (hasLogo && free.logo) {
     const L = free.logo, h = L.w * logoImg.height / logoImg.width;
     drawLogo(L.x - L.w / 2, L.y - h / 2, L.w, h);
     top = Math.max(CY, L.y + h / 2 + gapIn);
   }
-  const th = Math.max(10, CY + CH - top);
-  ctx.fillStyle = '#000'; ctx.textBaseline = 'top'; ctx.textAlign = 'center';
+  const th = Math.max(10, bottom - top);
+  ctx.fillStyle = '#000';
   const hasSub = sub.trim().length > 0, hasNome = nome.trim().length > 0;
-  const A = hasNome ? fitText(nome, font, weight, 400, CW, th * (hasSub ? 0.65 : 1)) : { size: 0, lines: [] };
-  const B = hasSub ? fitText(sub, font, 'normal', 300, CW, th - A.lines.length * A.size * 1.15) : { size: 0, lines: [] };
-  const total = A.lines.length * A.size * 1.15 + B.lines.length * B.size * 1.15;
+  // nunca maior que o nome montado no molde: assim a lista fica com cara de uma só
+  const maxNome = free.nome && free.nome.size ? free.nome.size * 1.15 : 400;
+  const A = hasNome ? fitInk(nome, font, weight, maxNome, CW, hasSub ? th * 0.65 : th) : null;
+  const sp = A && hasSub ? A.size * 0.15 : 0;
+  const B = hasSub ? fitInk(sub, font, 'normal', 300, CW, th - (A ? A.h : 0) - sp) : null;
+  const total = (A ? A.h : 0) + (B ? B.h + sp : 0);
   let y = top + Math.max(0, (th - total) / 2);
-  const xx = CX + CW / 2;
-  ctx.font = `${weight} ${A.size}px "${font}"`;
-  for (const l of A.lines) { ctx.fillText(l, xx, y + A.size * 0.075); y += A.size * 1.15; }
-  ctx.font = `normal ${B.size}px "${font}"`;
-  for (const l of B.lines) { ctx.fillText(l, xx, y + B.size * 0.075); y += B.size * 1.15; }
+  const cx = CX + CW / 2;
+  if (A) { drawInk(A, font, weight, cx, y); y += A.h + sp; }
+  if (B) drawInk(B, font, 'normal', cx, y);
+  ctx.textBaseline = 'top'; ctx.textAlign = 'center';
 }
 
 /* ---------- lista: várias etiquetas no mesmo padrão ---------- */
