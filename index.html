@@ -636,7 +636,8 @@ function drawLogo(x, y, w, h) {
     g[i] = cor ? Math.min(lum, 255 - 1.6 * (Math.max(R, G, B) - Math.min(R, G, B))) : lum;
   }
   // nitidez (unsharp mask): reforça bordas antes de virar preto e branco
-  if ($('nitidez').checked && W > 2 && H > 2) {
+  // SVG já é nítido: o realce só engrossaria e serrilharia os traços
+  if ($('nitidez').checked && !logoImg.isSvg && W > 2 && H > 2) {
     const b = new Float32Array(g.length);
     for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
       let s = 0, n = 0;
@@ -649,7 +650,8 @@ function drawLogo(x, y, w, h) {
     for (let i = 0; i < g.length; i++) g[i] = Math.max(0, Math.min(255, g[i] + 1.2 * (g[i] - b[i])));
   }
   const auto = $('autoLim').checked;
-  const lim = auto ? otsu(g) : +$('limiar').value;
+  // no SVG o corte mais escuro deixa letras cursivas separadas (testado com a logo real)
+  const lim = auto ? (logoImg.isSvg ? Math.min(otsu(g), 100) : otsu(g)) : +$('limiar').value;
   if (auto) { $('limiar').value = Math.round(lim); $('vLim').textContent = Math.round(lim) + ' (auto)'; }
   for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
     const i = yy * W + xx, old = g[i];
