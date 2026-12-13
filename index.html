@@ -186,7 +186,9 @@ Menta</textarea>
       <select id="densidade"><option value="1">1 — mais clara</option><option value="2">2</option><option value="3" selected>3 — normal</option><option value="4">4</option><option value="5">5 — mais escura</option></select>
       <label>Contraste da logo: <b id="vLim">160</b></label>
       <input type="range" id="limiar" min="40" max="240" value="160">
-      <div class="chk"><input type="checkbox" id="dither"> <span>Pontilhado (bom para foto/degradê)</span></div>
+      <div class="chk"><input type="checkbox" id="autoLim" checked> <span><b>Contraste automático</b> (calcula o melhor para a logo)</span></div>
+      <div class="chk"><input type="checkbox" id="nitidez" checked> <span><b>Realçar detalhes</b> (deixa letras e linhas finas mais nítidas)</span></div>
+      <div class="chk"><input type="checkbox" id="dither"> <span>Pontilhado (só para foto ou degradê)</span></div>
     </div>
   </div>
 
@@ -228,7 +230,7 @@ let conn = null; // { write: async (Uint8Array) => {}, name }
 function log(m) { $('log').textContent = m + '\n' + $('log').textContent; }
 
 /* ---------- persistência ---------- */
-const FIELDS = ['lote','lista','autoMax','densidade','modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
+const FIELDS = ['autoLim','nitidez','lote','lista','autoMax','densidade','modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
 function save() {
   try {
     const o = {};
@@ -366,6 +368,7 @@ async function render() {
 
 /* ---------- modo livre: arrastar e redimensionar com o dedo ---------- */
 let free = null, boxes = {}, selected = 'nome', resetFree = false, rq = 0;
+$('limiar').addEventListener('input', () => { $('autoLim').checked = false; });
 const isFree = () => $('layout2').value === 'free' && !batchOn();
 
 /* ---------- lista: várias etiquetas no mesmo padrão ---------- */
@@ -564,30 +567,74 @@ $('tam').addEventListener('input', () => { if (isFree() && free && free.nome) { 
 $('tam2').addEventListener('input', () => { if (isFree() && free && free.sub) { free.sub.size = +$('tam2').value; saveFree(); } });
 window.addEventListener('resize', drawOverlay);
 
-function drawLogo(x, y, w, h) {
-  // desenha a logo em canvas temporário e converte para preto/branco
-  const t = document.createElement('canvas'); t.width = Math.max(1, Math.round(w)); t.height = Math.max(1, Math.round(h));
-  const c = t.getContext('2d');
-  c.fillStyle = '#fff'; c.fillRect(0, 0, t.width, t.height);
-  c.drawImage(logoImg, 0, 0, t.width, t.height);
-  const d = c.getImageData(0, 0, t.width, t.height), p = d.data;
-  const lim = +$('limiar').value, dith = $('dither').checked;
-  const g = new Float32Array(t.width * t.height);
-  for (let i = 0; i < g.length; i++) {
-    const a = p[i*4+3] / 255;
-    const lum = 0.299*p[i*4] + 0.587*p[i*4+1] + 0.114*p[i*4+2];
-    g[i] = lum * a + 255 * (1 - a);
+// reduz a imagem em etapas (metade por vez): preserva traços finos que somem numa redução direta
+let logoCache = { img: null, w: 0, h: 0, canvas: null };
+function downscale(img, w, h) {
+  if (logoCache.img === img && logoCache.w === w && logoCache.h === h) return logoCache.canvas;
+  let src = img, sw = img.naturalWidth || img.width, sh = img.naturalHeight || img.height;
+  const step = (cw, ch) => {
+    const c = document.createElement('canvas'); c.width = cw; c.height = ch;
+    const x = c.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.fillStyle = '#fff'; x.fillRect(0, 0, cw, ch); // fundo transparente vira branco
+    x.drawImage(src, 0, 0, cw, ch); return c;
+  };
+  while (sw / 2 > w && sh / 2 > h) { sw = Math.floor(sw / 2); sh = Math.floor(sh / 2); src = step(sw, sh); }
+  const out = step(w, h);
+  logoCache = { img, w, h, canvas: out };
+  return out;
+}
+
+// limiar de Otsu: o ponto de corte que melhor separa o preto do branco desta logo
+function otsu(g) {
+  const hist = new Array(256).fill(0);
+  for (const v of g) hist[Math.max(0, Math.min(255, v | 0))]++;
+  const total = g.length; let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  let sumB = 0, wB = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB) continue;
+    const wF = total - wB; if (!wF) break;
+    sumB += t * hist[t];
+    const mB = sumB / wB, mF = (sum - sumB) / wF, v = wB * wF * (mB - mF) ** 2;
+    if (v > best) { best = v; th = t + 0.5; }
   }
-  for (let yy = 0; yy < t.height; yy++) for (let xx = 0; xx < t.width; xx++) {
-    const i = yy * t.width + xx, old = g[i];
-    const nv = dith ? (old < 128 ? 0 : 255) : (old < lim ? 0 : 255);
+  return th;
+}
+
+function drawLogo(x, y, w, h) {
+  const W = Math.max(1, Math.round(w)), H = Math.max(1, Math.round(h));
+  const t = document.createElement('canvas'); t.width = W; t.height = H;
+  const c = t.getContext('2d');
+  c.drawImage(downscale(logoImg, W, H), 0, 0);
+  const d = c.getImageData(0, 0, W, H), p = d.data;
+  const dith = $('dither').checked;
+  let g = new Float32Array(W * H);
+  for (let i = 0; i < g.length; i++) g[i] = 0.299 * p[i*4] + 0.587 * p[i*4+1] + 0.114 * p[i*4+2];
+  // nitidez (unsharp mask): reforça bordas antes de virar preto e branco
+  if ($('nitidez').checked && W > 2 && H > 2) {
+    const b = new Float32Array(g.length);
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
+      let s = 0, n = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const X = xx + dx, Y = yy + dy;
+        if (X >= 0 && X < W && Y >= 0 && Y < H) { s += g[Y * W + X]; n++; }
+      }
+      b[yy * W + xx] = s / n;
+    }
+    for (let i = 0; i < g.length; i++) g[i] = Math.max(0, Math.min(255, g[i] + 1.2 * (g[i] - b[i])));
+  }
+  const auto = $('autoLim').checked;
+  const lim = auto ? otsu(g) : +$('limiar').value;
+  if (auto) { $('limiar').value = Math.round(lim); $('vLim').textContent = Math.round(lim) + ' (auto)'; }
+  for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) {
+    const i = yy * W + xx, old = g[i];
+    const nv = old < (dith ? 128 : lim) ? 0 : 255;
     if (dith) {
       const e = old - nv;
-      if (xx + 1 < t.width) g[i+1] += e * 7/16;
-      if (yy + 1 < t.height) {
-        if (xx > 0) g[i + t.width - 1] += e * 3/16;
-        g[i + t.width] += e * 5/16;
-        if (xx + 1 < t.width) g[i + t.width + 1] += e * 1/16;
+      if (xx + 1 < W) g[i+1] += e * 7/16;
+      if (yy + 1 < H) {
+        if (xx > 0) g[i + W - 1] += e * 3/16;
+        g[i + W] += e * 5/16;
+        if (xx + 1 < W) g[i + W + 1] += e * 1/16;
       }
     }
     p[i*4] = p[i*4+1] = p[i*4+2] = nv; p[i*4+3] = 255;
