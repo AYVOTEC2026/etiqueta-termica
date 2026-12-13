@@ -820,7 +820,7 @@ $('btnBle').onclick = async () => {
 };
 
 /* ---------- Niimbot B1 (protocolo próprio, via niimbluelib) ---------- */
-const NIIM_ERR = { 1: 'A tampa está aberta.', 2: 'Sem etiqueta na impressora.', 3: 'Bateria fraca.', 7: 'A impressora esquentou demais. Espere esfriar.', 8: 'A etiqueta acabou ou não foi detectada.', 9: 'A impressora está ocupada.', 16: 'A impressora recusou este rolo de etiquetas.' };
+const NIIM_ERR = { 1: 'A tampa está aberta.', 2: 'Sem etiqueta na impressora.', 3: 'Bateria fraca.', 7: 'A impressora esquentou demais. Espere esfriar.', 8: 'A etiqueta acabou ou não foi detectada.', 9: 'A impressora está ocupada.', 16: 'A impressora recusou este rolo de etiquetas.', 20: 'A impressora não conseguiu gravar no chip do rolo (erro 20). Confira se o rolo é Niimbot original e encaixado com o chip para dentro; se continuar, abra o app oficial da Niimbot uma vez com este rolo e tente de novo.' };
 const niimMsg = e => NIIM_ERR[e && e.reasonId] || (e && e.message) || String(e);
 
 async function connectNiimbot(dev) {
@@ -828,14 +828,35 @@ async function connectNiimbot(dev) {
   setStatus('Conectando na Niimbot...');
   const client = new niimbluelib.NiimbotBluetoothClient();
   await client.connect(dev ? { authorizedDevice: dev } : undefined);
-  const mine = { name: 'Niimbot', print: jobs => printNiimbot(client, jobs) };
+  // Cada modelo/firmware tem o seu jeito de imprimir (B1, B1 Pro, B1 SE...): a biblioteca diz qual.
+  const info = client.getPrinterInfo();
+  const meta = client.getModelMetadata();
+  const task = client.getPrintTaskType() || 'B1';
+  const dpmm = meta && meta.dpi >= 300 ? '12' : '8';
+  const head = meta && meta.printheadPixels / +dpmm > 60 ? '72' : '48';
+  const mine = { name: 'Niimbot', client, task, meta, dpmm, head, print: jobs => printNiimbot(mine, jobs) };
   client.on('disconnect', () => { if (conn === mine) { conn = null; setStatus('Desconectado'); } });
   conn = mine;
-  // a B1 tem cabeça de 48mm e 203dpi
-  $('cabeca').value = '48'; $('dpmm').value = '8';
+  $('cabeca').value = head; $('dpmm').value = dpmm;
   await render();
-  setStatus('Conectado: Niimbot', true);
-  log('Conectado na Niimbot');
+  const modelo = meta ? meta.model : 'modelo ' + info.modelId;
+  setStatus('Conectado: Niimbot ' + modelo, true);
+  log(`Conectado na Niimbot ${modelo} (firmware ${info.softwareVersion ?? '?'}, protocolo ${info.protocolVersion ?? '?'}, modo ${task})`);
+  logRoll(await client.fetchRfidInfo());
+}
+
+// O que o chip do rolo informa: se foi reconhecido e quantas etiquetas restam.
+function rollLeft(rfid) {
+  const tag = rfid && rfid.labelRfidInfo;
+  if (!tag || !tag.tagPresent) return null;
+  return tag.allPaper > 0 ? Math.max(0, tag.allPaper - tag.usedPaper) : null;
+}
+function logRoll(rfid) {
+  const tag = rfid && rfid.labelRfidInfo;
+  if (!tag) { log('Rolo: a impressora não informou o chip.'); return; }
+  if (!tag.tagPresent) { log('Rolo: chip NÃO reconhecido (rolo sem chip ou mal encaixado).'); return; }
+  const left = rollLeft(rfid);
+  log(`Rolo reconhecido: ${tag.usedPaper} de ${tag.allPaper} etiquetas usadas` + (left !== null ? ` (restam ${left}).` : '.'));
 }
 
 // aplica o ajuste "Descer" sem mudar a altura da etiqueta
@@ -843,15 +864,24 @@ function niimCanvas() {
   const c = document.createElement('canvas'); c.width = cv.width; c.height = cv.height;
   const x = c.getContext('2d');
   x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
-  x.drawImage(cv, 0, Math.round(+$('offY').value * 8));
+  x.drawImage(cv, 0, Math.round(+$('offY').value * +$('dpmm').value));
   return c;
 }
 
 // jobs: [{ image, qty }] — várias etiquetas diferentes num único trabalho
-async function printNiimbot(client, jobs) {
-  const N = niimbluelib;
+async function printNiimbot(printer, jobs) {
+  const N = niimbluelib, client = printer.client, meta = printer.meta;
   const total = jobs.reduce((a, j) => a + j.qty, 0);
-  const task = client.protocol.newPrintTask('B1', { totalPages: total, density: +$('densidade').value, labelType: N.LabelType.WithGaps });
+  // Confere o rolo antes: sem chip ou sem etiquetas suficientes, a impressora falha no meio.
+  const rfid = await client.fetchRfidInfo();
+  logRoll(rfid);
+  const tag = rfid && rfid.labelRfidInfo;
+  if (tag && !tag.tagPresent) throw new Error('A impressora não reconheceu o chip do rolo. Use um rolo Niimbot original e encaixe de novo, com o chip para dentro.');
+  const left = rollLeft(rfid);
+  if (left !== null && left < total) throw new Error(`Este rolo só tem ${left} etiqueta(s) restantes e você pediu ${total}. Troque o rolo ou imprima menos.`);
+  const min = meta ? meta.densityMin : 1, max = meta ? meta.densityMax : 5;
+  const density = Math.min(max, Math.max(min, +$('densidade').value));
+  const task = client.protocol.newPrintTask(printer.task, { totalPages: total, density, labelType: N.LabelType.WithGaps });
   try {
     await task.printInit();
     for (const j of jobs) { await task.printPage(j.image, j.qty); await task.waitForPageFinished(); }
@@ -894,7 +924,7 @@ $('btnPrint').onclick = async () => {
   thumbBusy = true; // trava as miniaturas enquanto monta a impressão
   try {
     const n = Math.max(1, +$('copias').value);
-    if (conn.print) { $('cabeca').value = '48'; $('dpmm').value = '8'; }
+    if (conn.print) { $('cabeca').value = conn.head; $('dpmm').value = conn.dpmm; }
     const items = batchOn() ? batchList() : [{ name: null, qty: 1 }];
     if (!items.length) throw new Error('A lista está vazia.');
     const total = items.reduce((a, it) => a + it.qty, 0) * n;
@@ -905,7 +935,7 @@ $('btnPrint').onclick = async () => {
     for (const it of items) {
       batchName = it.name; await render();
       const q = it.qty * n;
-      if (conn.print) jobs.push({ image: niimbluelib.ImageEncoder.encodeCanvas(niimCanvas(), niimbluelib.PageColorType.SingleColor, 'top'), qty: q });
+      if (conn.print) jobs.push({ image: niimbluelib.ImageEncoder.encodeCanvas(niimCanvas(), niimbluelib.PageColorType.SingleColor, (conn.meta && conn.meta.printDirection) || 'top'), qty: q });
       else if (tspl) parts.push(buildTSPL(q));
       else parts.push(escLabel(q));
     }
