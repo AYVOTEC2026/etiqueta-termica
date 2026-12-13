@@ -106,7 +106,8 @@ Menta</textarea>
     <div class="card">
       <h2>Conteúdo</h2>
       <label>Logo</label>
-      <input type="file" id="logo" accept="image/*">
+      <input type="file" id="logo" accept="image/*,.svg">
+      <div class="hint">Melhor formato: <b>SVG</b>. Depois dele, PNG grande com fundo transparente.</div>
       <div class="chk"><input type="checkbox" id="semLogo"> <span>Sem logo</span></div>
 
       <label>Nome / texto principal</label>
@@ -186,6 +187,7 @@ Menta</textarea>
       <select id="densidade"><option value="1">1 — mais clara</option><option value="2">2</option><option value="3" selected>3 — normal</option><option value="4">4</option><option value="5">5 — mais escura</option></select>
       <label>Contraste da logo: <b id="vLim">160</b></label>
       <input type="range" id="limiar" min="40" max="240" value="160">
+      <div class="chk"><input type="checkbox" id="corPreto" checked> <span><b>Cores da logo saem em preto</b> (para logo colorida: amarelo e laranja não somem)</span></div>
       <div class="chk"><input type="checkbox" id="autoLim" checked> <span><b>Contraste automático</b> (calcula o melhor para a logo)</span></div>
       <div class="chk"><input type="checkbox" id="nitidez" checked> <span><b>Realçar detalhes</b> (deixa letras e linhas finas mais nítidas)</span></div>
       <div class="chk"><input type="checkbox" id="dither"> <span>Pontilhado (só para foto ou degradê)</span></div>
@@ -230,7 +232,7 @@ let conn = null; // { write: async (Uint8Array) => {}, name }
 function log(m) { $('log').textContent = m + '\n' + $('log').textContent; }
 
 /* ---------- persistência ---------- */
-const FIELDS = ['autoLim','nitidez','lote','lista','autoMax','densidade','modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
+const FIELDS = ['corPreto','autoLim','nitidez','lote','lista','autoMax','densidade','modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
 function save() {
   try {
     const o = {};
@@ -243,20 +245,37 @@ function load() {
     const o = JSON.parse(localStorage.getItem('etq_cfg') || '{}');
     FIELDS.forEach(f => { if (o[f] === undefined) return; const el = $(f); if (el.type === 'checkbox') el.checked = o[f]; else el.value = o[f]; });
     const lg = localStorage.getItem('etq_logo');
-    if (lg) { const im = new Image(); im.onload = () => { logoImg = im; render(); }; im.src = lg; }
+    if (lg) { const im = new Image(); im.onload = () => { im.isSvg = lg.startsWith('data:image/svg'); logoImg = im; render(); }; im.src = lg; }
   } catch (e) {}
 }
 
+// SVG: garante largura/altura (senão o navegador não sabe o tamanho) e marca como vetor
+function svgToDataUrl(text) {
+  const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+  const svg = doc.documentElement;
+  if (!svg || svg.nodeName.toLowerCase() !== 'svg') throw new Error('Arquivo SVG inválido.');
+  let vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+  let w = parseFloat(svg.getAttribute('width')), h = parseFloat(svg.getAttribute('height'));
+  if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) { if (!(w > 0 && h > 0) || /%/.test(svg.getAttribute('width') || '')) { w = vb[2]; h = vb[3]; } }
+  else if (w > 0 && h > 0) svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  else { w = 1000; h = 1000; }
+  const k = 2000 / Math.max(w, h); // tamanho grande: o vetor é desenhado nítido
+  svg.setAttribute('width', Math.round(w * k)); svg.setAttribute('height', Math.round(h * k));
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}
+function setLogo(src) {
+  const im = new Image();
+  im.onload = () => { im.isSvg = src.startsWith('data:image/svg'); logoImg = im; $('semLogo').checked = false; if (free) delete free.logo; render(); };
+  im.onerror = () => alert('Não consegui abrir essa imagem. Se for SVG, exporte de novo (de preferência com os textos convertidos em contorno).');
+  im.src = src;
+  try { localStorage.setItem('etq_logo', src); } catch (e) {}
+}
 $('logo').addEventListener('change', e => {
   const f = e.target.files[0]; if (!f) return;
+  const isSvg = f.type === 'image/svg+xml' || /\.svg$/i.test(f.name);
   const r = new FileReader();
-  r.onload = () => {
-    const im = new Image();
-    im.onload = () => { logoImg = im; $('semLogo').checked = false; if (free) delete free.logo; render(); };
-    im.src = r.result;
-    try { localStorage.setItem('etq_logo', r.result); } catch (e) {}
-  };
-  r.readAsDataURL(f);
+  r.onload = () => { try { setLogo(isSvg ? svgToDataUrl(r.result) : r.result); } catch (err) { alert(err.message); } };
+  if (isSvg) r.readAsText(f); else r.readAsDataURL(f);
 });
 
 /* ---------- renderização ---------- */
@@ -578,7 +597,8 @@ function downscale(img, w, h) {
     x.fillStyle = '#fff'; x.fillRect(0, 0, cw, ch); // fundo transparente vira branco
     x.drawImage(src, 0, 0, cw, ch); return c;
   };
-  while (sw / 2 > w && sh / 2 > h) { sw = Math.floor(sw / 2); sh = Math.floor(sh / 2); src = step(sw, sh); }
+  // vetor (SVG): desenha direto no tamanho final, sem perder nada
+  if (!img.isSvg) while (sw / 2 > w && sh / 2 > h) { sw = Math.floor(sw / 2); sh = Math.floor(sh / 2); src = step(sw, sh); }
   const out = step(w, h);
   logoCache = { img, w, h, canvas: out };
   return out;
@@ -608,7 +628,13 @@ function drawLogo(x, y, w, h) {
   const d = c.getImageData(0, 0, W, H), p = d.data;
   const dith = $('dither').checked;
   let g = new Float32Array(W * H);
-  for (let i = 0; i < g.length; i++) g[i] = 0.299 * p[i*4] + 0.587 * p[i*4+1] + 0.114 * p[i*4+2];
+  const cor = $('corPreto').checked;
+  for (let i = 0; i < g.length; i++) {
+    const R = p[i*4], G = p[i*4+1], B = p[i*4+2];
+    const lum = 0.299 * R + 0.587 * G + 0.114 * B;
+    // cor forte (amarelo, laranja...) conta como escura; fundo claro e pouco colorido continua branco
+    g[i] = cor ? Math.min(lum, 255 - 1.6 * (Math.max(R, G, B) - Math.min(R, G, B))) : lum;
+  }
   // nitidez (unsharp mask): reforça bordas antes de virar preto e branco
   if ($('nitidez').checked && W > 2 && H > 2) {
     const b = new Float32Array(g.length);
