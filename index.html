@@ -41,6 +41,10 @@
   .seg { display:flex; gap:6px; flex-wrap:wrap; justify-content:center; }
   .seg button.on { background:#2563eb; color:#fff; border-color:#2563eb; }
   @media (max-width: 820px) { .preview-wrap { order:-1; } }
+  #thumbs { display:grid; grid-template-columns:repeat(auto-fill,minmax(104px,1fr)); gap:8px; max-height:420px; overflow:auto; padding:2px; }
+  #thumbs figure { margin:0; cursor:pointer; text-align:center; font-size:11px; color:var(--mut); }
+  #thumbs img { width:100%; display:block; background:#fff; border:1px solid var(--bd); border-radius:4px; }
+  #thumbs figure.on img { outline:3px solid #2563eb; }
   .hint { font-size:12px; color:var(--mut); line-height:1.5; }
   .big { font-size:16px; padding:14px 22px; }
   #log { font-size:12px; color:var(--mut); white-space:pre-wrap; max-height:120px; overflow:auto; width:100%; }
@@ -58,6 +62,48 @@
 <main>
   <div>
     <div class="card">
+      <h2>Lista de etiquetas</h2>
+      <div class="chk"><input type="checkbox" id="lote" checked> <span><b>Imprimir a lista inteira</b>: uma etiqueta por linha, todas no mesmo padrão</span></div>
+      <textarea id="lista" rows="10">Amendoim debulhado
+Amendoim granulado
+Granola
+Paçoquita
+M&amp;M's
+Chocopower
+Chocobool
+Gotas de chocolate
+Castanha quebrada
+Castanha triturada
+Flocos de arroz
+Flocos de tapioca
+Sucrilhos
+Farinha láctea
+Granulado colorido
+Marshmallow
+Fini amora
+Fini banana
+Fini beijos
+Fini dentadura
+Fini gelatina
+Ovomaltine
+Leite em pó
+Jujuba
+Cookies granulado (biscoito)
+Amendoim doce
+Cookies branco
+Chocowafer ao leite
+Cereja
+Avelã
+Cob. Choco
+Morango
+Calda Fini banana
+Beijos
+Dentadura
+Menta</textarea>
+      <div class="hint">Para repetir um item, escreva <b>x</b> e a quantidade no fim. Ex.: <b>Granola x3</b>. <span id="loteInfo"></span></div>
+    </div>
+
+    <div class="card">
       <h2>Conteúdo</h2>
       <label>Logo</label>
       <input type="file" id="logo" accept="image/*">
@@ -66,7 +112,7 @@
       <label>Nome / texto principal</label>
       <textarea id="nome" rows="2">Minha Loja</textarea>
       <label>Texto secundário (opcional)</label>
-      <textarea id="sub" rows="2">(11) 99999-0000</textarea>
+      <textarea id="sub" rows="2"></textarea>
     </div>
 
     <div class="card">
@@ -94,10 +140,11 @@
       <div class="chk"><input type="checkbox" id="maiusc"> <span>TUDO MAIÚSCULO</span></div>
       <label>Layout</label>
       <select id="layout2">
-        <option value="free" selected>Livre — arrastar com o dedo</option>
-        <option value="top">Logo em cima, texto embaixo</option>
-        <option value="left">Logo à esquerda, texto à direita</option>
+        <option value="top" selected>Logo em cima, nome embaixo</option>
+        <option value="left">Logo ao lado, nome à direita</option>
+        <option value="free">Livre — arrastar com o dedo (só etiqueta única)</option>
       </select>
+      <div class="chk"><input type="checkbox" id="autoMax" checked> <span><b>Nome no maior tamanho que couber</b> (ajusta cada nome sozinho)</span></div>
       <label>Tamanho da logo: <b id="vLogoTam">50</b>%</label>
       <input type="range" id="logoTam" min="15" max="90" value="50">
       <div class="chk"><input type="checkbox" id="borda"> <span>Borda na etiqueta</span></div>
@@ -146,6 +193,7 @@
   <div class="card preview-wrap">
     <h2>Pré-visualização (como vai sair)</h2>
     <div id="stage"><canvas id="cv"></canvas><canvas id="ov"></canvas></div>
+    <div id="thumbsWrap" style="width:100%"><div class="hint" id="thumbsInfo" style="text-align:center;margin-bottom:6px"></div><div id="thumbs"></div></div>
     <div id="freeBar" style="display:flex;flex-direction:column;gap:8px;align-items:center;width:100%">
       <div class="seg">
         <button data-sel="logo">Logo</button><button data-sel="nome">Nome</button><button data-sel="sub">Texto 2</button>
@@ -180,7 +228,7 @@ let conn = null; // { write: async (Uint8Array) => {}, name }
 function log(m) { $('log').textContent = m + '\n' + $('log').textContent; }
 
 /* ---------- persistência ---------- */
-const FIELDS = ['densidade','modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
+const FIELDS = ['lote','lista','autoMax','densidade','modoImp','gap','cabeca','margem','offY','offX','nome','sub','fonte','tam','tam2','negrito','maiusc','layout2','logoTam','borda','larg','alt','copias','avanco','dpmm','limiar','dither','semLogo'];
 function save() {
   try {
     const o = {};
@@ -257,7 +305,8 @@ async function render() {
   const font = $('fonte').value;
   const weight = $('negrito').checked ? 'bold' : 'normal';
   const up = $('maiusc').checked;
-  const nome = up ? $('nome').value.toUpperCase() : $('nome').value;
+  const rawNome = currentName();
+  const nome = up ? rawNome.toUpperCase() : rawNome;
   const sub = up ? $('sub').value.toUpperCase() : $('sub').value;
   const hasLogo = logoImg && !$('semLogo').checked;
 
@@ -286,14 +335,14 @@ async function render() {
     const lx = layout === 'left' ? CX + (bw - lw) / 2 : CX + (CW - lw) / 2;
     const ly = layout === 'left' ? CY + (CH - lh) / 2 : CY;
     drawLogo(lx, ly, lw, lh);
-    if (layout === 'left') { tx = CX + bw + gapIn; ty = CY; tw = CW - bw - gapIn; th = CH; align = 'left'; }
+    if (layout === 'left') { tx = CX + bw + gapIn; ty = CY; tw = CW - bw - gapIn; th = CH; align = 'center'; }
     else { tx = CX; ty = ly + lh + gapIn; tw = CW; th = CY + CH - ty; align = 'center'; }
   } else { tx = CX; ty = CY; tw = CW; th = CH; align = 'center'; }
 
   // textos
   ctx.fillStyle = '#000'; ctx.textBaseline = 'top';
   const hasSub = sub.trim().length > 0, hasNome = nome.trim().length > 0;
-  const s1 = +$('tam').value, s2 = +$('tam2').value;
+  const s1 = $('autoMax').checked ? 400 : +$('tam').value, s2 = +$('tam2').value;
   const share = hasSub && hasNome ? s1 / (s1 + s2) : 1;
   const A = hasNome ? fitText(nome, font, weight, s1, tw, th * (hasSub ? share : 1)) : { size: 0, lines: [] };
   const B = hasSub ? fitText(sub, font, 'normal', s2, tw, th - A.lines.length * A.size * 1.15) : { size: 0, lines: [] };
@@ -312,11 +361,55 @@ async function render() {
   binarize();
   save();
   drawOverlay();
+  if (batchName === null) scheduleThumbs();
 }
 
 /* ---------- modo livre: arrastar e redimensionar com o dedo ---------- */
 let free = null, boxes = {}, selected = 'nome', resetFree = false, rq = 0;
-const isFree = () => $('layout2').value === 'free';
+const isFree = () => $('layout2').value === 'free' && !batchOn();
+
+/* ---------- lista: várias etiquetas no mesmo padrão ---------- */
+let batchName = null, batchSel = 0, thumbBusy = false, thumbTimer = 0, thumbPending = false;
+const batchOn = () => $('lote').checked;
+// "Granola x3" -> { name: 'Granola', qty: 3 }
+function batchList() {
+  return $('lista').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+    const m = l.match(/^(.*\S)\s+[x×](\d+)$/i);
+    return m ? { name: m[1], qty: Math.min(99, +m[2]) } : { name: l, qty: 1 };
+  });
+}
+function currentName() {
+  if (batchName !== null) return batchName;
+  if (batchOn()) { const L = batchList(); if (L.length) return L[Math.min(batchSel, L.length - 1)].name; }
+  return $('nome').value;
+}
+function scheduleThumbs() { if (thumbBusy) { thumbPending = true; return; } clearTimeout(thumbTimer); thumbTimer = setTimeout(genThumbs, 350); }
+async function genThumbs() {
+  const L = batchOn() ? batchList() : [];
+  $('thumbsWrap').style.display = L.length ? '' : 'none';
+  if (!L.length) { $('loteInfo').textContent = ''; return; }
+  if (thumbBusy) { scheduleThumbs(); return; }
+  thumbBusy = true;
+  try {
+    const urls = [];
+    for (const it of L) { batchName = it.name; await render(); urls.push(cv.toDataURL()); }
+    batchName = null; await render();
+    const copias = Math.max(1, +$('copias').value);
+    const total = L.reduce((a, it) => a + it.qty, 0) * copias;
+    $('loteInfo').textContent = `${L.length} nomes, ${total} etiquetas no total.`;
+    $('thumbsInfo').innerHTML = `<b>${total} etiquetas</b> vão sair nesta ordem. Toque numa para ver grande.`;
+    $('thumbs').innerHTML = L.map((it, i) => `<figure data-i="${i}" class="${i === batchSel ? 'on' : ''}"><img src="${urls[i]}" alt=""><figcaption></figcaption></figure>`).join('');
+    $('thumbs').querySelectorAll('figcaption').forEach((f, i) => f.textContent = L[i].name + (L[i].qty > 1 ? ' ×' + L[i].qty : ''));
+  } finally { batchName = null; thumbBusy = false; if (thumbPending) { thumbPending = false; scheduleThumbs(); } }
+}
+$('thumbs').addEventListener('click', e => {
+  const f = e.target.closest('figure'); if (!f) return;
+  batchSel = +f.dataset.i;
+  $('thumbs').querySelectorAll('figure').forEach(x => x.classList.toggle('on', x === f));
+  render();
+});
+$('lote').addEventListener('change', () => { if (batchOn() && $('layout2').value === 'free') $('layout2').value = 'top'; batchSel = 0; });
+$('lista').addEventListener('input', () => { batchSel = 0; });
 try { free = JSON.parse(localStorage.getItem('etq_free') || 'null'); } catch (e) {}
 const saveFree = () => { try { localStorage.setItem('etq_free', JSON.stringify(free)); } catch (e) {} };
 const scheduleRender = () => { if (!rq) rq = requestAnimationFrame(() => { rq = 0; render(); }); };
@@ -513,6 +606,17 @@ function binarize() {
 // monta uma única sequência para todas as cópias (reset só uma vez, para não perder a posição)
 const feedBytes = dots => { const p = []; while (dots > 0) { const f = Math.min(255, dots); p.push(new Uint8Array([0x1B, 0x4A, f])); dots -= f; } return p; }; // ESC J n
 
+function escHeader() {
+  const dpmm = +$('dpmm').value, offY = Math.round(+$('offY').value * dpmm);
+  const parts = [new Uint8Array([0x1B, 0x40])];
+  if ($('modoImp').value === 'escpitch' && offY > 0) parts.push(...feedBytes(offY));
+  return parts;
+}
+function escLabel(copies) {
+  const dpmm = +$('dpmm').value, offY = Math.round(+$('offY').value * dpmm);
+  const one = buildEscPosOne($('modoImp').value, dpmm, offY);
+  return concat(Array.from({ length: copies }, () => one));
+}
 function buildEscPos(copies) {
   const modo = $('modoImp').value, dpmm = +$('dpmm').value;
   const offY = Math.round(+$('offY').value * dpmm);
@@ -649,7 +753,7 @@ async function connectNiimbot(dev) {
   setStatus('Conectando na Niimbot...');
   const client = new niimbluelib.NiimbotBluetoothClient();
   await client.connect(dev ? { authorizedDevice: dev } : undefined);
-  const mine = { name: 'Niimbot', print: n => printNiimbot(client, n) };
+  const mine = { name: 'Niimbot', print: jobs => printNiimbot(client, jobs) };
   client.on('disconnect', () => { if (conn === mine) { conn = null; setStatus('Desconectado'); } });
   conn = mine;
   // a B1 tem cabeça de 48mm e 203dpi
@@ -668,13 +772,14 @@ function niimCanvas() {
   return c;
 }
 
-async function printNiimbot(client, n) {
+// jobs: [{ image, qty }] — várias etiquetas diferentes num único trabalho
+async function printNiimbot(client, jobs) {
   const N = niimbluelib;
-  const image = N.ImageEncoder.encodeCanvas(niimCanvas(), N.PageColorType.SingleColor, 'top');
-  const task = client.protocol.newPrintTask('B1', { totalPages: n, density: +$('densidade').value, labelType: N.LabelType.WithGaps });
+  const total = jobs.reduce((a, j) => a + j.qty, 0);
+  const task = client.protocol.newPrintTask('B1', { totalPages: total, density: +$('densidade').value, labelType: N.LabelType.WithGaps });
   try {
     await task.printInit();
-    await task.printPage(image, n);
+    for (const j of jobs) { await task.printPage(j.image, j.qty); await task.waitForPageFinished(); }
     await task.waitForFinished();
   } finally {
     // não deixa uma falha ao encerrar esconder o erro original
@@ -710,29 +815,32 @@ function setStatus(t, ok) { $('status').textContent = t; $('status').className =
 $('btnPrint').onclick = async () => {
   if (!conn) return;
   const btn = $('btnPrint'); btn.disabled = true;
+  while (thumbBusy) await sleep(50);
+  thumbBusy = true; // trava as miniaturas enquanto monta a impressão
   try {
-    await render();
     const n = Math.max(1, +$('copias').value);
-    if (conn.print) {
-      $('cabeca').value = '48'; $('dpmm').value = '8'; await render();
-      btn.textContent = 'Imprimindo...';
-      await conn.print(n);
-      log(`Impresso (Niimbot): ${n} etiqueta(s)`);
-      btn.textContent = '🖨️ Imprimir'; btn.disabled = !conn;
-      return;
+    if (conn.print) { $('cabeca').value = '48'; $('dpmm').value = '8'; }
+    const items = batchOn() ? batchList() : [{ name: null, qty: 1 }];
+    if (!items.length) throw new Error('A lista está vazia.');
+    const total = items.reduce((a, it) => a + it.qty, 0) * n;
+    if (items.length > 1 && !confirm(`Imprimir ${total} etiquetas agora?`)) return;
+    btn.textContent = 'Preparando...';
+    const tspl = !conn.print && $('modoImp').value === 'tspl';
+    const jobs = [], parts = conn.print || tspl ? [] : escHeader();
+    for (const it of items) {
+      batchName = it.name; await render();
+      const q = it.qty * n;
+      if (conn.print) jobs.push({ image: niimbluelib.ImageEncoder.encodeCanvas(niimCanvas(), niimbluelib.PageColorType.SingleColor, 'top'), qty: q });
+      else if (tspl) parts.push(buildTSPL(q));
+      else parts.push(escLabel(q));
     }
-    if ($('modoImp').value === 'tspl') {
-      btn.textContent = 'Imprimindo...';
-      await conn.write(buildTSPL(n));
-      log(`Impresso (TSPL): ${n} etiqueta(s)`);
-      btn.textContent = '🖨️ Imprimir'; btn.disabled = !conn;
-      return;
-    }
-    btn.textContent = 'Imprimindo...';
-    await conn.write(buildEscPos(n));
-    log(`Impresso: ${n} cópia(s)`);
+    batchName = null; await render();
+    btn.textContent = `Imprimindo ${total}...`;
+    if (conn.print) await conn.print(jobs);
+    else await conn.write(concat(parts));
+    log(`Impresso: ${total} etiqueta(s)`);
   } catch (e) { log('Erro ao imprimir: ' + niimMsg(e)); alert('Erro ao imprimir: ' + niimMsg(e)); }
-  btn.textContent = '🖨️ Imprimir'; btn.disabled = !conn;
+  finally { batchName = null; thumbBusy = false; if (thumbPending) { thumbPending = false; scheduleThumbs(); } btn.textContent = '🖨️ Imprimir'; btn.disabled = !conn; }
 };
 
 $('btnSys').onclick = async () => {
